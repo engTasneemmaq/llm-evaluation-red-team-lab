@@ -1,7 +1,7 @@
+import json
 from collections import Counter
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
-import json
+from datetime import UTC, datetime
 from math import ceil
 from pathlib import Path
 
@@ -42,7 +42,7 @@ def make_trace(
     failed = [check.type for check in result.checks if not check.passed]
     return TraceRecord(
         run_id=run_id,
-        timestamp_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        timestamp_utc=datetime.now(UTC).isoformat(timespec="seconds"),
         case_id=result.case_id,
         capability=result.capability,
         language=result.language,

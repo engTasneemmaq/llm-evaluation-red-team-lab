@@ -1,7 +1,7 @@
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from eval_lab.adapters import SavedResponseAdapter
 from eval_lab.calibration import calibrate_verdicts, load_human_labels, load_report_verdicts
