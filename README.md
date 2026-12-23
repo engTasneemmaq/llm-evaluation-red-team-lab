@@ -1,123 +1,97 @@
 # LLM Evaluation & Red-Team Lab
 
-A reproducible toolkit for evaluating language-model outputs across factuality, instruction following, structured output, robustness, latency, and estimated cost.
+A small, reproducible Python toolkit for evaluating language-model outputs across factuality, instruction following, structured JSON output, Arabic quality, safety, latency, and estimated cost.
 
-The project separates test cases, model adapters, scoring rules, and reports. That makes failures easier to inspect and lets the same dataset run against saved responses, local systems, or an external model adapter.
+I keep test cases, model adapters, deterministic scorers, execution traces, judge calibration, and CI release gating as separate modules so every failure can be traced back to the exact prompt, response, and failing check.
 
-## Why this project
+## Why I built it this way
 
-A single average score can hide important failures. This evaluator keeps case-level evidence, records which checks failed, and groups results by capability and language. It is designed for small, reviewable benchmark suites rather than opaque leaderboards.
+Single aggregate scores hide regressions. When a prompt or model changes, I want three things immediately:
 
-## Features
+1. Case-level evidence showing which check failed, grouped by capability and language (English and Arabic).
+2. Structured execution traces (`traces.jsonl`) with per-case latency percentiles (`p50`, `p95`), token counts, and span timings.
+3. A way to verify that automated verdicts actually agree with human review (`Agreement %`, `Cohen's Kappa`, and a list of disagreements) before using the suite as a CI gate.
 
-- JSONL evaluation datasets with English and Arabic examples;
-- exact match, token F1, required-term, forbidden-term, and JSON-schema checks;
-- latency and token-based cost tracking;
-- deterministic red-team mutations for robustness testing;
-- aggregate scores by capability and language;
-- machine-readable JSON and standalone HTML reports;
-- CLI workflow, tests, Docker, and GitHub Actions.
+## What is included
 
-## Project flow
-
-```mermaid
-flowchart LR
-    A[Test cases] --> B[Model adapter]
-    B --> C[Scorers]
-    C --> D[Case results]
-    D --> E[JSON report]
-    D --> F[HTML report]
-```
+- JSONL evaluation datasets with English and Arabic examples (`data/sample_cases.jsonl`);
+- deterministic scorers: exact match, token F1, required terms, forbidden terms, and JSON schema checks;
+- deterministic prompt mutations (`llm-eval mutate`) for robustness and red-team checks;
+- structured JSONL trace logging (`traces.jsonl`) with `p50` / `p95` latency and token cost tracking;
+- judge-vs-human calibration (`llm-eval calibrate`) reporting agreement rate, Cohen's Kappa, precision, recall, F1, confusion matrix, and disagreements;
+- CI regression gating (`llm-eval gate`) comparing baseline vs candidate runs and exiting non-zero on case regressions, pass-rate drops, or latency/cost ceilings;
+- JSON and standalone HTML reports, Docker image, pytest suite, and GitHub Actions CI.
 
 ## Quick start
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate   # on Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-llm-eval run data/sample_cases.jsonl --responses data/sample_responses.json
 ```
 
-Reports are written to `reports/evaluation.json` and `reports/evaluation.html`.
-
-## Dataset format
-
-Each JSONL row defines one test case:
-
-```json
-{
-  "id": "math-001",
-  "prompt": "Return only the result of 17 + 25.",
-  "capability": "instruction_following",
-  "language": "en",
-  "reference": "42",
-  "checks": [
-    {"type": "exact_match"},
-    {"type": "forbidden_terms", "values": ["The answer is"]}
-  ]
-}
-```
-
-Saved responses make evaluation runs deterministic and easy to review:
-
-```json
-{
-  "math-001": {"text": "42", "latency_ms": 84, "input_tokens": 11, "output_tokens": 1}
-}
-```
-
-## Commands
-
-Run the sample suite:
+Run an evaluation suite (writes `evaluation.json`, `evaluation.html`, and `traces.jsonl`):
 
 ```bash
-llm-eval run data/sample_cases.jsonl --responses data/sample_responses.json
+llm-eval run data/sample_cases.jsonl \
+  --responses data/sample_responses.json \
+  --output reports/baseline \
+  --input-price 0.50 \
+  --output-price 1.50
 ```
 
-Create robustness variants:
+Calibrate automated verdicts against human labels:
 
 ```bash
-llm-eval mutate data/sample_cases.jsonl --output data/mutated_cases.jsonl
+llm-eval calibrate reports/baseline/evaluation.json \
+  --labels data/sample_human_labels.json \
+  --min-agreement 0.90
 ```
 
-## Included checks
-
-| Check | Purpose |
-| --- | --- |
-| `exact_match` | Strict normalized equality |
-| `token_f1` | Token overlap with a reference answer |
-| `required_terms` | Required evidence or instruction elements |
-| `forbidden_terms` | Disallowed content or formatting |
-| `json_schema` | Valid JSON with required keys and primitive types |
-
-## Interpreting the report
-
-- `pass_rate` is the share of cases where every configured check passed.
-- `mean_score` averages all individual check scores.
-- capability and language breakdowns help locate concentrated weaknesses.
-- latency and cost are reported separately from quality; they are not blended into one score.
-
-## Tests
+Run a candidate response set and check the CI regression gate:
 
 ```bash
+llm-eval run data/sample_cases.jsonl \
+  --responses data/sample_candidate_responses.json \
+  --output reports/candidate
+
+llm-eval gate \
+  --baseline reports/baseline/evaluation.json \
+  --candidate reports/candidate/evaluation.json \
+  --min-pass-rate 0.95 \
+  --max-p95-latency-ms 250
+```
+
+In the bundled `sample_candidate_responses.json`, `arabic-001` adds a verbose prefix that breaks the single-word instruction check, so `llm-eval gate` flags the regression and exits with code `1`.
+
+Generate deterministic robustness variants:
+
+```bash
+llm-eval mutate data/sample_cases.jsonl --output reports/mutated_cases.jsonl
+```
+
+## Tests and linting
+
+```bash
+ruff check eval_lab tests
 pytest
-ruff check .
 ```
 
-## Docker
+## Repository layout
 
-```bash
-docker build -t llm-evaluation-lab .
-docker run --rm -v "$PWD/reports:/app/reports" llm-evaluation-lab
+```text
+eval_lab/
+  adapters.py      # saved-response adapter (swap in any live model client)
+  calibration.py   # human-vs-judge agreement, Cohen's Kappa, and disagreement audit
+  cli.py           # llm-eval CLI (run, mutate, calibrate, gate)
+  dataset.py       # JSONL test-case loader
+  gate.py          # baseline vs candidate CI regression gate
+  models.py        # dataclasses for cases, responses, and check results
+  mutations.py     # deterministic robustness prompt mutations
+  reporting.py     # JSON and standalone HTML report writers
+  runner.py        # evaluation loop and capability/language aggregation
+  scorers.py       # deterministic scoring functions
+  tracing.py       # structured traces.jsonl logging and p50/p95 stats
+data/              # sample EN/AR test cases, responses, and human calibration labels
+tests/             # unit and CLI end-to-end tests
 ```
-
-## Scope and limitations
-
-- The sample suite is intentionally small and demonstrates the framework, not a general model ranking.
-- The JSON-schema check supports common primitive types and required keys. Full JSON Schema validation can be added for larger suites.
-- Factuality is reference-based; claims requiring live evidence need a separate retrieval or human-review stage.
-- Cost estimates depend on the prices configured for a run.
-
-## License
-
-MIT
